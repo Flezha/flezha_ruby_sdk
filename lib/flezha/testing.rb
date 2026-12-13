@@ -50,8 +50,9 @@ module Flezha
     MAX_EFFECT_NAME = 255
 
     # One input's effect results, by `[name, ordinal]`, and the invocation's
-    # count of each name and the call whose block is running.
-    Effects = Struct.new(:kept, :replaying, :ordinals, :running)
+    # count of each name, the ordinal of each call whose block is running, and
+    # the names that ran beside another call.
+    Effects = Struct.new(:kept, :replaying, :ordinals, :running, :beside)
     private_constant :Effects
 
     # What one invocation produced.
@@ -73,17 +74,19 @@ module Flezha
         # Each live input's effect results, in order, and how many replays ran.
         @kept = []
         @replays = 0
-        @effects = Effects.new({}, false, {}, nil)
+        # Calls may run side by side from several threads.
+        @lock = Mutex.new
+        @effects = Effects.new({}, false, {}, {}, Set.new)
       end
 
       # Serve the next input: a live one keeps its results, the n-th replay
       # reads what the n-th live input kept.
       def begin_input(replay)
         if replay
-          @effects = Effects.new(@kept[@replays] || {}, true, {}, nil)
+          @effects = Effects.new(@kept[@replays] || {}, true, {}, {}, Set.new)
           @replays += 1
         else
-          @effects = Effects.new({}, false, {}, nil)
+          @effects = Effects.new({}, false, {}, {}, Set.new)
           @kept << @effects.kept
         end
       end
@@ -119,30 +122,34 @@ module Flezha
         raise Error.new("effect.bad_name", name: name.inspect) if name.empty? || name.bytesize > MAX_EFFECT_NAME
 
         effects = @effects
-        raise Error.new("effect.nested", name: name) if effects.running
+        @lock.synchronize do
+          raise Error.new("effect.nested", name: name) if effects.running.key?(name) || effects.beside.include?(name)
 
-        ordinal = effects.ordinals.fetch(name, 0)
-        effects.ordinals[name] = ordinal + 1
-        key = [name, ordinal]
-        return [:kept, effects.kept[key]] if effects.kept.key?(key)
-        raise EffectReplayMismatch.new(@tasklet, name, "ran its block") if effects.replaying
+          effects.beside.merge([*effects.running.keys, name]) unless effects.running.empty?
+          ordinal = effects.ordinals.fetch(name, 0)
+          effects.ordinals[name] = ordinal + 1
+          key = [name, ordinal]
+          return [:kept, effects.kept[key]] if effects.kept.key?(key)
+          raise EffectReplayMismatch.new(@tasklet, name, "ran its block") if effects.replaying
 
-        effects.running = key
-        [:run, nil]
+          effects.running[name] = ordinal
+          [:run, nil]
+        end
       end
 
       # Keep a live input's result, as the controller does.
-      def effect_end(_token, _item, payload)
+      def effect_end(_token, _item, name, payload)
         effects = @effects
-        raise "an end follows a begin that runs" unless effects.running
+        @lock.synchronize do
+          raise "an end follows a begin that runs" unless effects.running.key?(name)
 
-        effects.kept[effects.running] = payload.b
-        effects.running = nil
+          effects.kept[[name, effects.running.delete(name)]] = payload.b
+        end
         nil
       end
 
-      def effect_release(_token, _item)
-        @effects.running = nil
+      def effect_release(_token, _item, name)
+        @lock.synchronize { @effects.running.delete(name) }
       end
 
       private

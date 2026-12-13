@@ -52,7 +52,34 @@ class EffectTest < Minitest::Test
 
   class Nested < Flezha::Tasklet
     tasklet_name "effect_nested"
-    def run(_input, ctx) = ctx.effect("outer") { ctx.effect("inner") { 1 } }
+    def run(_input, ctx) = ctx.effect("outer") { ctx.effect("outer") { 1 } }
+  end
+
+  # The inner call runs beside the outer one, so its name is used once.
+  class Again < Flezha::Tasklet
+    tasklet_name "effect_again"
+    def run(_input, ctx)
+      ctx.effect("outer") { ctx.effect("inner") { 1 } }
+      ctx.effect("inner") { 2 }
+    end
+  end
+
+  # Two calls from threads that wait for each other, so they run side by side.
+  class Beside < Flezha::Tasklet
+    tasklet_name "effect_beside"
+    def run(_input, ctx)
+      model, tool = Queue.new, Queue.new
+      call = lambda do |name, mine, other|
+        ctx.effect(name) do
+          mine << true
+          other.pop(timeout: 10)
+          EffectTest.model(name)
+        end
+      end
+      beside = Thread.new { call.call("beside-tool", tool, model) }
+      ctx.emit(call.call("beside-model", model, tool))
+      ctx.emit(beside.value)
+    end
   end
 
   class Fails < Flezha::Tasklet
@@ -111,9 +138,24 @@ class EffectTest < Minitest::Test
     end
   end
 
-  def test_an_effect_inside_an_effect_is_refused
+  def test_a_call_of_a_name_still_running_is_refused
     error = assert_raises(Flezha::Error) { harness(Nested).feed("q") }
     assert_equal "effect.nested", error.code
+  end
+
+  def test_a_name_that_ran_beside_another_is_refused
+    error = assert_raises(Flezha::Error) { harness(Again).feed("q") }
+    assert_equal "effect.nested", error.code
+  end
+
+  def test_calls_run_side_by_side_and_a_replay_is_served_them
+    harness = harness(Beside)
+    live = harness.feed("q")
+    replayed = harness.feed("q", replay: true)
+
+    assert_equal [1, 1], [CALLS["beside-model"], CALLS["beside-tool"]], "the replay ran no block"
+    assert_equal %w[beside-model beside-tool], live.outputs.map { |output| output[:answer] }
+    assert_equal live.outputs, replayed.outputs
   end
 
   def test_a_failing_block_keeps_nothing_and_its_error_propagates

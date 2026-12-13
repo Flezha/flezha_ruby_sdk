@@ -175,10 +175,11 @@ module Fixtures
 
   # -- effect_block_steps ---------------------------------------------------
   #
-  # The one tasklet calls an outside function through `ctx.effect`, then
-  # blocks until released. The input names a file the function appends one
-  # line to per run, so a SIGKILL after the effect and a resume on a released
-  # runner shows whether the function ran again.
+  # The one tasklet makes two outside calls side by side through
+  # `ctx.effect`, the second blocking in its block until released. The input
+  # names a file each block appends one line to per run, so a SIGKILL after the
+  # first was kept and a resume on a released runner shows whether either ran
+  # again.
 
   def self.count_run(path)
     File.open(path, "a") { |runs| runs.write("ran\n") }
@@ -188,8 +189,14 @@ module Fixtures
   class EffectBlock < Flezha::Tasklet
     tasklet_name "effect_block"
     def run(input, ctx)
+      search = Thread.new do
+        ctx.effect("search") do
+          Fixtures.block_until_released
+          Fixtures.count_run(input)
+        end
+      end
       ctx.effect("model") { Fixtures.count_run(input) }
-      Fixtures.block_until_released
+      search.value
     end
   end
 

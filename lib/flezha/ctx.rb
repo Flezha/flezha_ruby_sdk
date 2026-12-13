@@ -195,8 +195,10 @@ module Flezha
     # the outside service `stable_id` as an idempotency key where it takes
     # one. `name` names the call: a non-empty String of at most 255 bytes,
     # counted per invocation, so a call of another name added before this one
-    # leaves its kept result where it was. One call runs at a time; a
-    # concurrent one is refused.
+    # leaves its kept result where it was. Calls may run side by side from
+    # threads; a name still running, or one that already ran beside another
+    # call, is refused, so name each call that runs beside another once. Join
+    # every call before returning: one still running then is not kept.
     #
     # The result is encoded as an output naming no codec encodes a value (a
     # String as its bytes, anything else as JSON) and read back as JSON, else
@@ -217,11 +219,11 @@ module Flezha
       begin
         value = yield
         encoded = (codec ? codec.encode(value) : Codec.plain_payload(value, "effect '#{name}'")).b
-        first = effect_refusals { @bridge.effect_end(@token, item, encoded) } if status == :run
+        first = effect_refusals { @bridge.effect_end(@token, item, name, encoded) } if status == :run
         effect_decode(first || encoded, codec)
       ensure
         # A no-op once the end has kept the result.
-        @bridge.effect_release(@token, item)
+        @bridge.effect_release(@token, item, name)
       end
     end
 
