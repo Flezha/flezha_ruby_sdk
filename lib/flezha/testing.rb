@@ -97,6 +97,9 @@ module Flezha
         raise EffectReplayMismatch.new(@tasklet, unasked.first, "was never asked for") if @effects.replaying && unasked
       end
 
+      # A harness has no controller, so no routed end has a callable list.
+      def admin_call(_verb, _args) = "[]"
+
       # A harness has no controller, so a spawn resolves at once to what one
       # would have answered: spawned under the given id or a generated-looking
       # one, or skipped on a replay.

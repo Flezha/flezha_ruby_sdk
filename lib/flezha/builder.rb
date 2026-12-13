@@ -13,7 +13,7 @@ module Flezha
   # A channel's call end: the transforms and key of the chain that closed on
   # it, applied to a value before it becomes a request, and the request's
   # encoder.
-  CallEnd = Struct.new(:transforms, :key_by, :encode, keyword_init: true)
+  CallEnd = Struct.new(:transforms, :key_by, :encode, :routed, keyword_init: true)
 
   # One fluent sequence declared off a channel handle, as the record carries
   # it: `links` in the order the author called them, for the core to judge.
@@ -361,19 +361,26 @@ module Flezha
     # request and the answer, JSON by default. A call is not an edge, so the
     # Response channel may feed this tasklet. A channel ends in one output or one
     # call.
+    #
+    # With `only:` and no target the end is routed: each value is a `Routed`
+    # naming its own relay and entry channel, an instance of one of the
+    # factories listed (at most 32). A routed call starts no instance.
     def call(target = nil, factory: nil, deadline_ms:, create: true, channel: nil,
-             answer_channel: nil, codec: nil)
+             answer_channel: nil, codec: nil, only: nil)
       raise Error.new("topology.output_on_entry", channel: @from[1].name) unless @from[0] == :tasklet
 
       source = self.channel
       named = @builder.channel_codec(source, codec || :json, nil)
-      link = call_link(target, factory, deadline_ms, create, channel, answer_channel, source)
+      link = call_link(target, factory, deadline_ms, create && only.nil?, channel, answer_channel, source)
+      link["only"] = only.map(&:to_s) unless only.nil?
       @builder.link_chain(@from, @pending[:chain], link)
       # First call wins, as for an output; a second end is the core's to refuse.
       source.call ||= CallEnd.new(transforms: transforms, key_by: @pending[:key_by],
-                                  encode: Codec.channel_encoder(named, source))
+                                  encode: Codec.channel_encoder(named, source), routed: !only.nil?)
       decode = Codec.channel_decoder(named, source)
-      @builder.input("#{source.name}.response", decode: ->(bytes) { Response.decode(bytes, decode) })
+      routed = !only.nil?
+      @builder.input("#{source.name}.response",
+                     decode: ->(bytes) { Response.decode(bytes, decode, routed:) })
     end
 
     protected

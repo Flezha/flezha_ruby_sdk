@@ -165,6 +165,16 @@ module Flezha
       nil
     end
 
+    # The channels this relay's routed call ends may reach, as `tools/list` on
+    # the controller's MCP endpoint gives them (`name`, `description`,
+    # `inputSchema`), each with its `factory`, `channel` and the `argument`
+    # holding the request value. Read from the runner's copy, which the
+    # controller keeps current, so it never waits; empty for a relay with no
+    # routed end.
+    def callable
+      Control.new(@bridge).call("Relay.callable", @spec.factory_id)
+    end
+
     # Spawn a steps instance of `factory_id` with `payload` as its first
     # message, answering a `SpawnHandle` at once. The payload is encoded as an
     # output naming no codec encodes a value, the rule `complete` applies: a
@@ -284,12 +294,19 @@ module Flezha
     def call_outputs(channel, value, metadata)
       call = channel.call
       Flezha.apply_transforms(call.transforms, value).map do |request|
+        # A routed request carries its route under the keys the core stamps a
+        # routed end's target from, and sends only its value.
+        route, key, sent = call.routed ? route_of(request) : [[], call.key_by&.call(request), request]
         {
           target: "plugin", channel: nil, consumer: nil, plugin_channel: channel.name,
-          key: call.key_by&.call(request), event_time: nil, metadata: meta_list(metadata),
-          payload: call.encode.call(request).b
+          key: key, event_time: nil, metadata: meta_list(metadata) + route,
+          payload: call.encode.call(sent).b
         }
       end
+    end
+
+    def route_of(routed)
+      [[["flz.call", routed.relay.to_s], ["flz.call_channel", routed.channel.to_s]], routed.key, routed.value]
     end
 
     def steps_output(channel, consumer, value)

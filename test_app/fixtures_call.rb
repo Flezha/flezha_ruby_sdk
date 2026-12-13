@@ -19,6 +19,9 @@
 #   turn and reading the outcome as its next turn.
 # - `call_orders_steps`: `call_orders` as a durable per-input session, so
 #   `order_ask`'s channel ends only in the call.
+# - `call_router`: routes each `<relay>:<text>` turn to that relay's `in`,
+#   which only a `call_pricing` relay may be; each outcome line ends with the
+#   tools `ctx.callable` reads.
 # - `orders`: the relay_api fixture, a described JSON entry `place` answering
 #   through `placed` and a text entry `audit` no output answers.
 #
@@ -67,7 +70,32 @@ module Fixtures
 
   class CallPricing < Flezha::Relay
     factory_id "call_pricing"
-    channels { |c| c.input("in", codec: :text).into(PricingQuote).output("quotes") }
+    channels do |c|
+      c.input("in", codec: :text, description: "Prices a request").into(PricingQuote).output("quotes")
+    end
+  end
+
+  class RouterAsk < Flezha::Tasklet
+    tasklet_name "router_ask"
+    def run(input, ctx) = ctx.emit(Flezha::Routed.new(relay: RelayCall.session(input), channel: "in", value: input))
+  end
+
+  class RouterAnswer < Flezha::Tasklet
+    tasklet_name "router_answer"
+
+    def run(input, ctx)
+      tools = ctx.callable.map { |entry| entry["name"] }.join(",")
+      ctx.emit("#{RelayCall.render(input.with(request: input.request.value))} tools=#{tools}")
+    end
+  end
+
+  class CallRouter < Flezha::Relay
+    factory_id "call_router"
+    channels do |c|
+      c.input("in", codec: :text).into(RouterAsk).named("route")
+       .call(only: ["call_pricing"], deadline_ms: RelayCall::DEADLINE_MS, codec: :text)
+       .into(RouterAnswer).output("routed")
+    end
   end
 
   class OrderAsk < PassThrough
@@ -191,5 +219,5 @@ module Fixtures
     end
   end
 
-  CALLS = [CallPricing, CallOrders, CallAgent, CallGateway, CallToolSession, CallOrdersSteps, Orders].freeze
+  CALLS = [CallPricing, CallOrders, CallAgent, CallGateway, CallToolSession, CallOrdersSteps, CallRouter, Orders].freeze
 end

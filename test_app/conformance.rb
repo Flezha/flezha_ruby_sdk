@@ -168,6 +168,7 @@ module Conformance
         when "call_factory" then edge.call(factory: arg, deadline_ms: 500)
         when "call_factory_nocreate" then edge.call(factory: arg, deadline_ms: 500, create: false)
         when "call_deadline" then edge.call("pricing", deadline_ms: Integer(arg))
+        when "call_routed" then edge.call(only: arg.split(","), deadline_ms: 500)
         when "call", "call_unread" then edge.call(arg, deadline_ms: 500)
         else raise "the fixture spells a call this interpreter does not map: #{verb}"
         end

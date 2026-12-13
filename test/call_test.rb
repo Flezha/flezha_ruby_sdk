@@ -138,6 +138,46 @@ class CallTest < Minitest::Test
                  response_channel.decode.call(envelope.b)
   end
 
+  class Router < Flezha::Relay
+    factory_id "call_router_emit"
+    channels do |c|
+      c.input("in", codec: :text).map { |line| Flezha::Routed.new(relay: line, channel: "quote", value: line, key: "eu") }
+       .into(Ask).call(only: ["pricing"], deadline_ms: 5, codec: :text).into(Ask)
+    end
+  end
+
+  def test_a_routed_end_sends_each_value_where_its_routed_names
+    skip "needs the compiled veneer (rake compile)" unless Flezha::TestSupport.native?
+
+    link = decl(Router)["channels"][1]["chains"][0].last
+    assert_equal({ "link" => "call", "deadline_ms" => 5, "create" => false, "response" => "ask.response",
+                   "only" => ["pricing"] }, link)
+    deps = Flezha::TestSupport.wired_deps(Router)
+    activation = Flezha::TestSupport.activation(factory: "call_router_emit",
+                                                items: [Flezha::TestSupport.input_item("pricing-eu")])
+    request, = Flezha::Dispatch.answer(activation, deps)[:effects][0][:outputs]
+    assert_equal ["eu", "pricing-eu", [%w[flz.call pricing-eu], %w[flz.call_channel quote]]],
+                 [request[:key], request[:payload], request[:metadata].last(2)]
+    response_channel = Router.spec.channels.find { |channel| channel.name == "ask.response" }
+    envelope = { call: "c", target: "pricing-eu", created: false, request: ["q"].pack("m0"),
+                 value: ["ok"].pack("m0") }.to_json
+    assert_equal Flezha::Routed.new(relay: "", channel: "", value: "q"), response_channel.decode.call(envelope.b).request
+  end
+
+  def test_a_tool_call_splits_into_relay_key_and_value
+    skip "needs the compiled veneer (rake compile)" unless Flezha::TestSupport.native?
+
+    callable = [{ "name" => "pricing_quote", "factory" => "pricing", "channel" => "quote", "argument" => nil },
+                { "name" => "pricing_note", "factory" => "pricing", "channel" => "note", "argument" => "text" }]
+    assert_equal Flezha::Routed.new(relay: "pricing-eu", channel: "quote", value: { "pair" => "EURUSD" }, key: "eu"),
+                 Flezha::Routed.from_tool(callable, "pricing_quote", { relay: "pricing-eu", key: "eu", pair: "EURUSD" })
+    assert_equal Flezha::Routed.new(relay: "pricing-us", channel: "note", value: "hi"),
+                 Flezha::Routed.from_tool(callable, "pricing_note", { "relay" => "pricing-us", "text" => "hi" })
+    refused = assert_raises(Flezha::Error) { Flezha::Routed.from_tool(callable, "orders_take", {}) }
+    assert_equal ["relay.not_allowed", { "target" => "orders_take", "only" => "pricing" }],
+                 [refused.code, refused.details]
+  end
+
   def test_an_error_case_and_a_malformed_payload_read_through_the_core
     skip "needs the compiled veneer (rake compile)" unless Flezha::TestSupport.native?
 
