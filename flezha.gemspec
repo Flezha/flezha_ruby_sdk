@@ -34,7 +34,7 @@ Gem::Specification.new do |spec|
   spec.require_paths = ["lib"]
   spec.extensions = ["ext/flz_core_ffi/extconf.rb"]
 
-  spec.add_dependency "msgpack", "~> 1.7"
+  spec.add_dependency "msgpack", "~> 1.8", ">= 1.8.7"
   # What `extconf.rb` writes the source gem's Makefile with. A precompiled gem
   # drops it, since nothing is built at install.
   spec.add_dependency "rb_sys", "~> 0.9.130"
